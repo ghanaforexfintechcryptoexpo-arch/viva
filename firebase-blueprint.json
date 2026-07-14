@@ -1,0 +1,71 @@
+{
+  "entities": {
+    "support_ticket": {
+      "title": "Support Ticket",
+      "description": "A customer care support ticket",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 150 },
+        "orderNum": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["name", "email", "topic", "message"]
+    },
+    "user_review": {
+      "title": "User Review",
+      "description": "A product review from a user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 64 },
+        "author": { "type": "string", "maxLength": 100 },
+        "verified": { "type": "boolean" },
+        "rating": { "type": "integer" },
+        "date": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 150 },
+        "comment": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string" },
+        "userId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["productId", "author", "rating", "comment"]
+    },
+    "user_order": {
+      "title": "User Order",
+      "description": "A completed checkout order",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "shipName": { "type": "string", "maxLength": 100 },
+        "shipEmail": { "type": "string", "maxLength": 150 },
+        "shipAddress": { "type": "string", "maxLength": 200 },
+        "shipCity": { "type": "string", "maxLength": 100 },
+        "shipZip": { "type": "string", "maxLength": 20 },
+        "subtotal": { "type": "number" },
+        "shippingCharge": { "type": "number" },
+        "total": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "items": { "type": "array" }
+      },
+      "required": ["shipName", "shipEmail", "shipAddress", "shipCity", "shipZip", "total", "items"]
+    }
+  },
+  "firestore": {
+    "/support_tickets/{ticketId}": {
+      "schema": "support_ticket",
+      "description": "Customer support tickets submitted via contact form"
+    },
+    "/user_reviews/{reviewId}": {
+      "schema": "user_review",
+      "description": "Product reviews displayed on the product detail page"
+    },
+    "/user_orders/{orderId}": {
+      "schema": "user_order",
+      "description": "Completed checkout orders with shipping details"
+    }
+  }
+}

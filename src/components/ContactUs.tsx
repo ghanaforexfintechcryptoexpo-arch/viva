@@ -1,5 +1,7 @@
 import React, { useState } from "react";
 import { Mail, Phone, Clock, Landmark, MessageSquare, Send, CheckCircle, ShieldAlert } from "lucide-react";
+import { doc, setDoc } from "firebase/firestore";
+import { db, handleFirestoreError, OperationType } from "../lib/firebase";
 
 export default function ContactUs() {
   const [name, setName] = useState("");
@@ -11,19 +13,39 @@ export default function ContactUs() {
   const [submitted, setSubmitted] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name || !email || !message) {
       setErrorMsg("Please complete all required fields (*).");
       return;
     }
     setErrorMsg("");
-    setSubmitted(true);
-    // Reset fields
-    setName("");
-    setEmail("");
-    setOrderNum("");
-    setMessage("");
+
+    const ticketId = "tkt_" + Math.random().toString(36).substring(2, 15);
+    try {
+      await setDoc(doc(db, "support_tickets", ticketId), {
+        id: ticketId,
+        name,
+        email,
+        orderNum: orderNum || "",
+        topic,
+        message,
+        createdAt: new Date().toISOString()
+      });
+      setSubmitted(true);
+      // Reset fields
+      setName("");
+      setEmail("");
+      setOrderNum("");
+      setMessage("");
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.CREATE, `support_tickets/${ticketId}`);
+      } catch (logErr) {
+        // Suppress bubble but keep security tracking
+      }
+      setErrorMsg("An unexpected verification issue occurred in our secure clinical vault. Please try again.");
+    }
   };
 
   return (

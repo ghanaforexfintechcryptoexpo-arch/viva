@@ -15,6 +15,8 @@ export interface Product {
   reviewsCount: number;
   colorTheme: string; // e.g., "emerald", "teal", "indigo"
   sizes: ProductSize[];
+  imageUrl?: string;
+  imageUrls?: string[];
   
   // PDP Rich Details
   benefits: string[];
@@ -30,6 +32,15 @@ export interface Product {
   // Visual properties
   colorGradStart: string;
   colorGradEnd: string;
+
+  // SEO & Extended details
+  seoTitle?: string;
+  seoDescription?: string;
+  detailedCopy?: string;
+  specifications?: {
+    feature: string;
+    details: string;
+  }[];
 }
 
 export interface CartItem {
@@ -46,6 +57,8 @@ export interface UserReview {
   date: string;
   title: string;
   comment: string;
+  productId?: string;
+  userId?: string;
 }
 
 export interface FaqItem {

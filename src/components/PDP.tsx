@@ -1,15 +1,24 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { Star, ShieldAlert, CheckCircle, Flame, Heart, ShoppingCart, Info, Award, MessageSquare, ArrowRight, Sparkles, Check, ZoomIn } from "lucide-react";
 import { Product, ProductSize, CartItem, UserReview } from "../types";
 import { PRODUCTS, MOCK_REVIEWS } from "../data";
+import { collection, query, where, getDocs, doc, setDoc } from "firebase/firestore";
+import { signInWithPopup } from "firebase/auth";
+import { db, auth, googleProvider, handleFirestoreError, OperationType } from "../lib/firebase";
+import StarRating from "./StarRating";
 
 interface PDPProps {
   product: Product;
-  onAddToCart: (product: Product, size: ProductSize, qty: number) => void;
+  onAddToCart: (product: Product, size: ProductSize, qty: number, initialStep?: "cart" | "shipping" | "payment" | "receipt") => void;
   onNavigate: (view: string, productId?: string) => void;
+  currentUser?: any;
+  productRatings?: Record<string, { rating: number; reviewsCount: number }>;
 }
 
-export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
+export default function PDP({ product, onAddToCart, onNavigate, currentUser, productRatings }: PDPProps) {
+  const rating = productRatings?.[product.id]?.rating ?? product.rating;
+  const reviewsCount = productRatings?.[product.id]?.reviewsCount ?? product.reviewsCount;
+
   const [selectedSize, setSelectedSize] = useState<ProductSize>(product.sizes[0]);
   const [quantity, setQuantity] = useState(1);
   const [activeTab, setActiveTab] = useState<"overview" | "ingredients" | "safety">("overview");
@@ -19,13 +28,53 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
   const [zoomRatio, setZoomRatio] = useState(1.5);
   const imageRef = useRef<HTMLDivElement>(null);
 
-  // Simulated reviews state
+  // Firestore & Mock merged reviews state
   const [reviews, setReviews] = useState<UserReview[]>(MOCK_REVIEWS);
   const [reviewAuthor, setReviewAuthor] = useState("");
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewTitle, setReviewTitle] = useState("");
   const [reviewComment, setReviewComment] = useState("");
   const [reviewSubmitted, setReviewSubmitted] = useState(false);
+
+  // Load product reviews from firestore on mount / product change
+  useEffect(() => {
+    const loadDbReviews = async () => {
+      try {
+        const q = query(collection(db, "user_reviews"), where("productId", "==", product.id));
+        const querySnapshot = await getDocs(q);
+        const dbReviews: UserReview[] = [];
+        querySnapshot.forEach((docSnap) => {
+          dbReviews.push(docSnap.data() as UserReview);
+        });
+        
+        // Sort newest first
+        dbReviews.sort((a, b) => b.id.localeCompare(a.id));
+        const productMockReviews = MOCK_REVIEWS.filter(r => r.productId === product.id);
+        setReviews([...dbReviews, ...productMockReviews]);
+      } catch (err) {
+        const productMockReviews = MOCK_REVIEWS.filter(r => r.productId === product.id);
+        setReviews(productMockReviews);
+      }
+    };
+    loadDbReviews();
+  }, [product.id]);
+
+  // Handle SEO Meta Information
+  useEffect(() => {
+    if (product.seoTitle) {
+      document.title = product.seoTitle;
+    } else {
+      document.title = `${product.name} | ProViva Wellness`;
+    }
+
+    let metaDesc = document.querySelector('meta[name="description"]');
+    if (!metaDesc) {
+      metaDesc = document.createElement('meta');
+      metaDesc.setAttribute('name', 'description');
+      document.head.appendChild(metaDesc);
+    }
+    metaDesc.setAttribute('content', product.seoDescription || product.tagline);
+  }, [product]);
 
   // Zoom effect calculation
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -37,7 +86,9 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
     setZoomStyle({
       display: "block",
       backgroundPosition: `${x}% ${y}%`,
-      backgroundImage: `radial-gradient(circle, rgba(255,255,255,0) 0%, rgba(255,255,255,0.1) 100%)`
+      backgroundImage: product.imageUrl 
+        ? `url(${product.imageUrl})`
+        : `radial-gradient(circle, rgba(255,255,255,0) 0%, rgba(255,255,255,0.1) 100%)`
     });
   };
 
@@ -50,28 +101,58 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
   // Cross sell suggestions: Pick 2 other products
   const crossSellProducts = PRODUCTS.filter((p) => p.id !== product.id).slice(0, 2);
 
+  // Sync reviewAuthor with currentUser
+  useEffect(() => {
+    if (currentUser) {
+      setReviewAuthor(currentUser.displayName || currentUser.email || "");
+    } else {
+      setReviewAuthor("");
+    }
+  }, [currentUser]);
+
+  const handleReviewGoogleSignIn = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      console.error("Google Sign-In Error in Review section: ", err);
+    }
+  };
+
   // Handle adding user simulated review
-  const handleAddReview = (e: React.FormEvent) => {
+  const handleAddReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reviewAuthor || !reviewComment) return;
 
+    const reviewId = "rev_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7);
     const newReview: UserReview = {
-      id: "user-rev-" + Date.now(),
+      id: reviewId,
+      productId: product.id,
       author: reviewAuthor,
       verified: true,
-      rating: reviewRating,
-      date: "Today",
+      rating: Number(reviewRating),
+      date: new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" }),
       title: reviewTitle || "Highly Satisfied",
-      comment: reviewComment
+      comment: reviewComment,
+      userId: currentUser?.uid || ""
     };
 
-    setReviews([newReview, ...reviews]);
-    setReviewSubmitted(true);
-    // Reset fields
-    setReviewAuthor("");
-    setReviewTitle("");
-    setReviewComment("");
-    setTimeout(() => setReviewSubmitted(false), 3000);
+    try {
+      await setDoc(doc(db, "user_reviews", reviewId), newReview);
+      setReviews((prev) => [newReview, ...prev]);
+      setReviewSubmitted(true);
+      // Reset fields
+      setReviewTitle("");
+      setReviewComment("");
+      setReviewRating(5);
+      setTimeout(() => setReviewSubmitted(false), 3000);
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.CREATE, `user_reviews/${reviewId}`);
+      } catch (logErr) {
+        // Suppress bubble but keep security tracking
+      }
+      alert("Verification failed. Please ensure all review fields conform to security constraints.");
+    }
   };
 
   return (
@@ -104,60 +185,72 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
                 Hover to Zoom details
               </div>
 
-              {/* High Contrast Supplement Bottle Model */}
-              <div className="w-48 h-72 relative flex items-center justify-center transition-transform duration-300 group-hover:scale-102">
-                
-                {/* 3D Glass Jar Body */}
-                <div className="w-36 h-56 bg-slate-950 rounded-3xl relative shadow-2xl flex flex-col justify-between overflow-hidden border border-slate-800">
-                  {/* Gloss glare reflection reflection */}
-                  <div className="absolute top-0 bottom-0 left-2 w-4 bg-white/5 z-20" />
-                  <div className="absolute top-0 bottom-0 right-10 w-2 bg-white/5 z-20" />
+              {/* High Contrast Supplement Bottle Model or Real Image */}
+              {product.imageUrl ? (
+                <div className="w-56 h-80 relative flex items-center justify-center transition-transform duration-300 group-hover:scale-102">
+                  <img 
+                    src={product.imageUrl} 
+                    alt={product.name}
+                    referrerPolicy="no-referrer"
+                    className="max-h-80 max-w-full object-contain rounded-3xl drop-shadow-2xl"
+                  />
+                  {/* Shadow Contact */}
+                  <div className="absolute -bottom-2 w-44 h-4 bg-slate-950/20 blur-md rounded-full" />
+                </div>
+              ) : (
+                <div className="w-48 h-72 relative flex items-center justify-center transition-transform duration-300 group-hover:scale-102">
+                  {/* 3D Glass Jar Body */}
+                  <div className="w-36 h-56 bg-slate-950 rounded-3xl relative shadow-2xl flex flex-col justify-between overflow-hidden border border-slate-800">
+                    {/* Gloss glare reflection reflection */}
+                    <div className="absolute top-0 bottom-0 left-2 w-4 bg-white/5 z-20" />
+                    <div className="absolute top-0 bottom-0 right-10 w-2 bg-white/5 z-20" />
 
-                  {/* Top color indicator strip */}
-                  <div className="h-4 w-full" style={{ backgroundColor: product.colorGradStart }} />
+                    {/* Top color indicator strip */}
+                    <div className="h-4 w-full" style={{ backgroundColor: product.colorGradStart }} />
 
-                  {/* Clean Product Label */}
-                  <div className="bg-white mx-3 my-3 rounded-xl p-3 flex flex-col justify-between h-40 shadow-md relative z-10">
-                    <div>
-                      <div className="flex justify-between items-start">
-                        <span className="text-xl font-sans font-black tracking-tighter text-slate-900 block leading-none uppercase">
-                          {product.name}
-                        </span>
-                        <span 
-                          className="text-[8px] font-mono font-extrabold text-white px-2 py-0.5 rounded-md leading-none uppercase"
-                          style={{ backgroundColor: product.colorGradStart }}
-                        >
-                          {product.goal}
-                        </span>
-                      </div>
-                      
-                      <p className="text-[7px] text-slate-500 font-mono mt-1 leading-normal uppercase tracking-wider font-semibold">
-                        {product.tagline}
-                      </p>
-                    </div>
-
-                    <div className="pt-2 border-t border-slate-100 flex justify-between items-end">
+                    {/* Clean Product Label */}
+                    <div className="bg-white mx-3 my-3 rounded-xl p-3 flex flex-col justify-between h-40 shadow-md relative z-10">
                       <div>
-                        <span className="text-[5px] text-slate-400 block font-mono leading-none">DOSAGE SPEC</span>
-                        <span className="text-[7px] text-slate-800 font-bold font-sans block leading-tight">100% Certified pure</span>
+                        <div className="flex justify-between items-start">
+                          <span className="text-xl font-sans font-black tracking-tighter text-slate-900 block leading-none uppercase">
+                            {product.name}
+                          </span>
+                          <span 
+                            className="text-[8px] font-mono font-extrabold text-white px-2 py-0.5 rounded-md leading-none uppercase"
+                            style={{ backgroundColor: product.colorGradStart }}
+                          >
+                            {product.goal}
+                          </span>
+                        </div>
+                        
+                        <p className="text-[7px] text-slate-500 font-mono mt-1 leading-normal uppercase tracking-wider font-semibold">
+                          {product.tagline}
+                        </p>
                       </div>
-                      <div className="text-right">
-                        <span className="text-[5px] text-slate-400 block font-mono leading-none">COUNT</span>
-                        <span className="text-[7px] text-slate-900 font-bold font-mono block leading-none">{selectedSize.count}s</span>
+
+                      <div className="pt-2 border-t border-slate-100 flex justify-between items-end">
+                        <div>
+                          <span className="text-[5px] text-slate-400 block font-mono leading-none">DOSAGE SPEC</span>
+                          <span className="text-[7px] text-slate-800 font-bold font-sans block leading-tight">100% Certified pure</span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[5px] text-slate-400 block font-mono leading-none">COUNT</span>
+                          <span className="text-[7px] text-slate-900 font-bold font-mono block leading-none">{selectedSize.count}s</span>
+                        </div>
                       </div>
                     </div>
+
+                    {/* Bottom safety strip */}
+                    <div className="h-2 w-full bg-slate-900" />
                   </div>
 
-                  {/* Bottom safety strip */}
-                  <div className="h-2 w-full bg-slate-900" />
+                  {/* Wooden / Metallic Clincal Jar Cap */}
+                  <div className="absolute top-10 w-20 h-5 bg-gradient-to-r from-amber-800 via-amber-700 to-amber-900 rounded-t-lg border-b border-slate-950 shadow-md" />
+                  
+                  {/* Shadow Contact */}
+                  <div className="absolute -bottom-2 w-44 h-4 bg-slate-950/20 blur-md rounded-full" />
                 </div>
-
-                {/* Wooden / Metallic Clincal Jar Cap */}
-                <div className="absolute top-10 w-20 h-5 bg-gradient-to-r from-amber-800 via-amber-700 to-amber-900 rounded-t-lg border-b border-slate-950 shadow-md" />
-                
-                {/* Shadow Contact */}
-                <div className="absolute -bottom-2 w-44 h-4 bg-slate-950/20 blur-md rounded-full" />
-              </div>
+              )}
 
               {/* Magnifying Lens Detail overlay */}
               <div 
@@ -165,8 +258,8 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
                 style={{
                   ...zoomStyle,
                   backgroundRepeat: "no-repeat",
-                  backgroundSize: "200% 200%",
-                  backgroundImage: `radial-gradient(circle at center, transparent 30%, rgba(255,255,255,0.05) 100%)`
+                  backgroundSize: product.imageUrl ? "180% 180%" : "200% 200%",
+                  backgroundImage: zoomStyle.backgroundImage || `radial-gradient(circle at center, transparent 30%, rgba(255,255,255,0.05) 100%)`
                 }}
               />
             </div>
@@ -185,18 +278,14 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
             
             {/* Header / Reviews Rating */}
             <div>
-              <div className="flex items-center gap-1.5 mb-2">
-                <div className="flex text-amber-400">
-                  {[...Array(5)].map((_, i) => (
-                    <Star key={i} className="w-4 h-4 fill-current" />
-                  ))}
-                </div>
-                <span className="text-sm font-semibold text-slate-900 font-mono">
-                  {product.rating} Rating
+              <div className="flex items-center gap-2 mb-2">
+                <StarRating rating={rating} showCount={false} size="md" />
+                <span className="text-sm font-semibold text-slate-900 font-mono mt-0.5">
+                  {rating.toFixed(1)} Rating
                 </span>
                 <span className="text-slate-300">|</span>
-                <a href="#reviews-section" className="text-xs text-slate-500 hover:text-emerald-600 underline font-mono">
-                  {product.reviewsCount} verified patient reviews
+                <a href="#reviews-section" className="text-xs text-slate-500 hover:text-emerald-600 underline font-mono mt-0.5">
+                  {reviewsCount} verified patient reviews
                 </a>
               </div>
 
@@ -257,7 +346,7 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
                       </div>
                       <div className="flex justify-between items-baseline mt-2">
                         <span className="text-xs text-slate-500">
-                          {size.count} vegetarian capsules
+                          {size.count} {product.name.toLowerCase().includes("tablet") ? "tablets" : "vegetarian capsules"}
                         </span>
                         <span className="text-sm font-mono font-bold text-slate-950">
                           ${sizePrice.toFixed(2)}
@@ -372,18 +461,57 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
               <div className="p-6 text-sm">
                 
                 {activeTab === "overview" && (
-                  <div className="space-y-4">
-                    <p className="text-slate-600 leading-relaxed font-sans">
-                      Our advanced scientific wellness formulations bypass heavy synthetics, selecting only bioavailable botanical complexes. Here are the primary structural pathways targeted:
-                    </p>
-                    <ul className="space-y-2">
-                      {product.benefits.map((benefit, i) => (
-                        <li key={i} className="flex items-start gap-2 text-slate-700 leading-relaxed font-sans">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-2 flex-shrink-0" />
-                          <span>{benefit}</span>
-                        </li>
-                      ))}
-                    </ul>
+                  <div className="space-y-6">
+                    {product.detailedCopy ? (
+                      <div className="text-slate-600 leading-relaxed font-sans space-y-3 whitespace-pre-line">
+                        {product.detailedCopy}
+                      </div>
+                    ) : (
+                      <p className="text-slate-600 leading-relaxed font-sans">
+                        Our advanced scientific wellness formulations bypass heavy synthetics, selecting only bioavailable botanical complexes. Here are the primary structural pathways targeted:
+                      </p>
+                    )}
+                    
+                    <div className="pt-4 border-t border-slate-100">
+                      <span className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-widest block mb-2">
+                        Primary Targeted Benefits
+                      </span>
+                      <ul className="space-y-2">
+                        {product.benefits.map((benefit, i) => (
+                          <li key={i} className="flex items-start gap-2 text-slate-700 leading-relaxed font-sans">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-2 flex-shrink-0" />
+                            <span>{benefit}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {product.specifications && product.specifications.length > 0 && (
+                      <div className="pt-6 border-t border-slate-100">
+                        <span className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-widest block mb-3">
+                          Features & Specifications
+                        </span>
+                        <div className="border border-slate-150 rounded-xl overflow-hidden bg-slate-50/50">
+                          <table className="w-full text-xs font-sans border-collapse">
+                            <tbody>
+                              {product.specifications.map((spec, i) => (
+                                <tr 
+                                  key={i} 
+                                  className={`${i !== 0 ? 'border-t border-slate-150' : ''} hover:bg-slate-50/80 transition-colors`}
+                                >
+                                  <td className="px-4 py-3 font-semibold text-slate-500 w-1/3 bg-slate-100/30">
+                                    {spec.feature}
+                                  </td>
+                                  <td className="px-4 py-3 text-slate-800 font-medium">
+                                    {spec.details}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -530,86 +658,123 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
 
               <div className="bg-slate-50 border border-slate-100 p-6 rounded-2xl">
                 <div className="text-center">
-                  <span className="text-4xl font-mono font-bold text-slate-900">{product.rating}</span>
-                  <div className="flex text-amber-400 justify-center my-2">
-                    {[...Array(5)].map((_, i) => (
-                      <Star key={i} className="w-4 h-4 fill-current" />
-                    ))}
+                  <span className="text-4xl font-mono font-bold text-slate-900">{rating.toFixed(1)}</span>
+                  <div className="flex justify-center my-2">
+                    <StarRating rating={rating} showCount={false} size="md" />
                   </div>
                   <span className="text-xs font-mono font-bold text-slate-400 uppercase">Average Bio-Score</span>
                 </div>
               </div>
 
               {/* Submit Review Form */}
-              <form onSubmit={handleAddReview} className="bg-white border border-slate-200 p-5 rounded-2xl space-y-4 shadow-sm">
-                <span className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-widest block border-b border-slate-100 pb-2">
-                  Share Your Scientific Experience
-                </span>
+              {!currentUser ? (
+                <div className="bg-slate-50 border border-slate-200 p-6 rounded-2xl text-center space-y-4 shadow-sm">
+                  <span className="text-[10px] font-mono font-bold text-emerald-600 uppercase tracking-widest block">
+                    Patient Verification Portal
+                  </span>
+                  <h3 className="text-sm font-sans font-bold text-slate-900">
+                    Sign in to write a product review
+                  </h3>
+                  <p className="text-xs text-slate-500 leading-relaxed font-sans">
+                    Only verified formulation patients can submit clinical efficacy feedback for peer review.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleReviewGoogleSignIn}
+                    className="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 shadow-sm transition-all duration-200"
+                  >
+                    <svg className="w-3.5 h-3.5 mr-1" viewBox="0 0 24 24">
+                      <path
+                        fill="#FFFFFF"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="#FFFFFF"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="#FFFFFF"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+                      />
+                      <path
+                        fill="#FFFFFF"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+                      />
+                    </svg>
+                    Sign In with Google
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleAddReview} className="bg-white border border-slate-200 p-5 rounded-2xl space-y-4 shadow-sm">
+                  <span className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-widest block border-b border-slate-100 pb-2">
+                    Share Your Scientific Experience
+                  </span>
 
-                {reviewSubmitted ? (
-                  <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-3 text-emerald-800 text-xs font-bold text-center">
-                    ✓ Feedback submitted securely for quality auditing. Thank you!
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-2 gap-3">
+                  {reviewSubmitted ? (
+                    <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-3 text-emerald-800 text-xs font-bold text-center">
+                      ✓ Feedback submitted securely for quality auditing. Thank you!
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[9px] font-mono font-semibold text-slate-500 uppercase tracking-wider mb-1">Your Full Name</label>
+                          <input
+                            type="text"
+                            required
+                            value={reviewAuthor}
+                            onChange={(e) => setReviewAuthor(e.target.value)}
+                            placeholder="Dr. Sterling"
+                            className="w-full border border-slate-200 focus:border-emerald-500 rounded-lg p-2 text-xs outline-none bg-slate-50"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[9px] font-mono font-semibold text-slate-500 uppercase tracking-wider mb-1">Formulation Score</label>
+                          <select
+                            value={reviewRating}
+                            onChange={(e) => setReviewRating(Number(e.target.value))}
+                            className="w-full border border-slate-200 focus:border-emerald-500 rounded-lg p-2 text-xs outline-none bg-slate-50"
+                          >
+                            <option value="5">5 Stars (Excellent)</option>
+                            <option value="4">4 Stars (Good)</option>
+                            <option value="3">3 Stars (Average)</option>
+                          </select>
+                        </div>
+                      </div>
+
                       <div>
-                        <label className="block text-[9px] font-mono font-semibold text-slate-500 uppercase tracking-wider mb-1">Your Full Name</label>
+                        <label className="block text-[9px] font-mono font-semibold text-slate-500 uppercase tracking-wider mb-1">Review Title</label>
                         <input
                           type="text"
-                          required
-                          value={reviewAuthor}
-                          onChange={(e) => setReviewAuthor(e.target.value)}
-                          placeholder="Dr. Sterling"
+                          value={reviewTitle}
+                          onChange={(e) => setReviewTitle(e.target.value)}
+                          placeholder="Amazing cellular results"
                           className="w-full border border-slate-200 focus:border-emerald-500 rounded-lg p-2 text-xs outline-none bg-slate-50"
                         />
                       </div>
+
                       <div>
-                        <label className="block text-[9px] font-mono font-semibold text-slate-500 uppercase tracking-wider mb-1">Formulation Score</label>
-                        <select
-                          value={reviewRating}
-                          onChange={(e) => setReviewRating(Number(e.target.value))}
-                          className="w-full border border-slate-200 focus:border-emerald-500 rounded-lg p-2 text-xs outline-none bg-slate-50"
-                        >
-                          <option value="5">5 Stars (Excellent)</option>
-                          <option value="4">4 Stars (Good)</option>
-                          <option value="3">3 Stars (Average)</option>
-                        </select>
+                        <label className="block text-[9px] font-mono font-semibold text-slate-500 uppercase tracking-wider mb-1">Your Clinical Comments</label>
+                        <textarea
+                          required
+                          rows={3}
+                          value={reviewComment}
+                          onChange={(e) => setReviewComment(e.target.value)}
+                          placeholder="Detail dosage metrics, gut reactions, or changes observed..."
+                          className="w-full border border-slate-200 focus:border-emerald-500 rounded-lg p-2 text-xs outline-none bg-slate-50 font-sans"
+                        />
                       </div>
-                    </div>
 
-                    <div>
-                      <label className="block text-[9px] font-mono font-semibold text-slate-500 uppercase tracking-wider mb-1">Review Title</label>
-                      <input
-                        type="text"
-                        value={reviewTitle}
-                        onChange={(e) => setReviewTitle(e.target.value)}
-                        placeholder="Amazing cellular results"
-                        className="w-full border border-slate-200 focus:border-emerald-500 rounded-lg p-2 text-xs outline-none bg-slate-50"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[9px] font-mono font-semibold text-slate-500 uppercase tracking-wider mb-1">Your Clinical Comments</label>
-                      <textarea
-                        required
-                        rows={3}
-                        value={reviewComment}
-                        onChange={(e) => setReviewComment(e.target.value)}
-                        placeholder="Detail dosage metrics, gut reactions, or changes observed..."
-                        className="w-full border border-slate-200 focus:border-emerald-500 rounded-lg p-2 text-xs outline-none bg-slate-50 font-sans"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs py-2 px-3 rounded-lg transition-colors"
-                    >
-                      Authorize Submission Check
-                    </button>
-                  </>
-                )}
-              </form>
+                      <button
+                        type="submit"
+                        className="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs py-2 px-3 rounded-lg transition-colors"
+                      >
+                        Authorize Submission Check
+                      </button>
+                    </>
+                  )}
+                </form>
+              )}
             </div>
 
             {/* Right side list of reviews */}
@@ -618,10 +783,8 @@ export default function PDP({ product, onAddToCart, onNavigate }: PDPProps) {
                 <div key={rev.id} className="p-6 bg-slate-50/50 border border-slate-100 rounded-2xl space-y-3">
                   <div className="flex justify-between items-start gap-4">
                     <div>
-                      <div className="flex text-amber-400 gap-0.5">
-                        {[...Array(rev.rating)].map((_, i) => (
-                          <Star key={i} className="w-3.5 h-3.5 fill-current" />
-                        ))}
+                      <div className="mb-1">
+                        <StarRating rating={rev.rating} showCount={false} size="xs" />
                       </div>
                       <h4 className="text-sm font-extrabold text-slate-900 mt-1">{rev.title}</h4>
                     </div>

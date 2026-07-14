@@ -4,8 +4,8 @@
  */
 
 import React, { useState, useEffect, startTransition } from "react";
-import { PRODUCTS } from "./data";
-import { Product, ProductSize, CartItem } from "./types";
+import { PRODUCTS, MOCK_REVIEWS } from "./data";
+import { Product, ProductSize, CartItem, UserReview } from "./types";
 import Header from "./components/Header";
 import Footer from "./components/Footer";
 import Homepage from "./components/Homepage";
@@ -15,10 +15,33 @@ import ContactUs from "./components/ContactUs";
 import FAQ from "./components/FAQ";
 import CartDrawer from "./components/CartDrawer";
 import { motion, AnimatePresence } from "motion/react";
+import { auth, db } from "./lib/firebase";
+import { onAuthStateChanged } from "firebase/auth";
+import { collection, onSnapshot } from "firebase/firestore";
 
 export default function App() {
+  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [dbReviews, setDbReviews] = useState<UserReview[]>([]);
+  const [productRatings, setProductRatings] = useState<Record<string, { rating: number; reviewsCount: number }>>({});
   const [currentView, setCurrentView] = useState<string>("homepage");
   const [selectedProductId, setSelectedProductId] = useState<string>("proviva");
+
+  // Handle initial URL parameters for shareable product links
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const productParam = params.get("product");
+      if (productParam) {
+        const prodExists = PRODUCTS.some((p) => p.id === productParam);
+        if (prodExists) {
+          setCurrentView("pdp");
+          setSelectedProductId(productParam);
+        }
+      }
+    } catch (e) {
+      console.error("Failed to parse initial URL search parameters: ", e);
+    }
+  }, []);
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
       const saved = localStorage.getItem("proviva_cart");
@@ -28,6 +51,61 @@ export default function App() {
     }
   });
   const [cartOpen, setCartOpen] = useState(false);
+  const [cartDrawerInitialStep, setCartDrawerInitialStep] = useState<"cart" | "shipping" | "payment" | "receipt">("cart");
+
+  // Listen for auth state changes
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Listen for Firestore reviews
+  useEffect(() => {
+    try {
+      const unsubscribe = onSnapshot(collection(db, "user_reviews"), (snapshot) => {
+        const reviews: UserReview[] = [];
+        snapshot.forEach((doc) => {
+          reviews.push(doc.data() as UserReview);
+        });
+        setDbReviews(reviews);
+      }, (err) => {
+        console.error("Error listening to user_reviews: ", err);
+      });
+      return () => unsubscribe();
+    } catch (e) {
+      console.error("Firestore dynamic reviews loading failed: ", e);
+    }
+  }, []);
+
+  // Dynamically calculate average rating and counts per product
+  useEffect(() => {
+    const ratingsMap: Record<string, { rating: number; reviewsCount: number }> = {};
+    
+    PRODUCTS.forEach((product) => {
+      const productMockReviews = MOCK_REVIEWS.filter((r) => r.productId === product.id);
+      const productDbReviews = dbReviews.filter((r) => r.productId === product.id);
+      const allReviews = [...productDbReviews, ...productMockReviews];
+      
+      if (allReviews.length > 0) {
+        const totalSum = allReviews.reduce((sum, r) => sum + r.rating, 0);
+        const avg = totalSum / allReviews.length;
+        const roundedRating = Math.round(avg * 10) / 10;
+        ratingsMap[product.id] = {
+          rating: roundedRating,
+          reviewsCount: allReviews.length
+        };
+      } else {
+        ratingsMap[product.id] = {
+          rating: product.rating,
+          reviewsCount: product.reviewsCount
+        };
+      }
+    });
+    
+    setProductRatings(ratingsMap);
+  }, [dbReviews]);
 
   // Sync cart to client storage
   useEffect(() => {
@@ -46,7 +124,12 @@ export default function App() {
   };
 
   // Add Item to Cart
-  const handleAddToCart = (product: Product, size: ProductSize, qty: number) => {
+  const handleAddToCart = (
+    product: Product,
+    size: ProductSize,
+    qty: number,
+    initialStep: "cart" | "shipping" | "payment" | "receipt" = "cart"
+  ) => {
     setCart((prevCart) => {
       const existingIndex = prevCart.findIndex(
         (item) => item.product.id === product.id && item.selectedSize.name === size.name
@@ -64,13 +147,14 @@ export default function App() {
       }
     });
     
+    setCartDrawerInitialStep(initialStep);
     // Auto-open drawer for feedback
     setCartOpen(true);
   };
 
   // Quick add of standard size from home catalog cards
   const handleQuickAdd = (product: Product) => {
-    handleAddToCart(product, product.sizes[0], 1);
+    handleAddToCart(product, product.sizes[0], 1, "cart");
   };
 
   // Update quantity in cart drawer
@@ -115,7 +199,11 @@ export default function App() {
         currentView={currentView}
         onNavigate={handleNavigate}
         cartCount={totalCartItems}
-        onOpenCart={() => setCartOpen(true)}
+        onOpenCart={() => {
+          setCartDrawerInitialStep("cart");
+          setCartOpen(true);
+        }}
+        currentUser={currentUser}
       />
 
       {/* Main Page Content viewport with smooth slide-fade transitions */}
@@ -132,6 +220,8 @@ export default function App() {
               <Homepage 
                 onNavigate={handleNavigate} 
                 onQuickAdd={handleQuickAdd} 
+                productRatings={productRatings}
+                onAddToCart={handleAddToCart}
               />
             )}
 
@@ -140,6 +230,8 @@ export default function App() {
                 product={activeProduct}
                 onAddToCart={handleAddToCart}
                 onNavigate={handleNavigate}
+                currentUser={currentUser}
+                productRatings={productRatings}
               />
             )}
 
@@ -160,6 +252,8 @@ export default function App() {
         onUpdateQuantity={handleUpdateQuantity}
         onRemoveItem={handleRemoveItem}
         onClearCart={handleClearCart}
+        currentUser={currentUser}
+        initialStep={cartDrawerInitialStep}
       />
 
       {/* Consistent Footer for all pages */}

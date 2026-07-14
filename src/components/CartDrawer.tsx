@@ -1,7 +1,9 @@
-import React, { useState } from "react";
-import { X, Trash2, Plus, Minus, ArrowRight, ShieldCheck, CheckCircle, Truck, PackageCheck, Star, Sparkles } from "lucide-react";
+import React, { useState, useEffect } from "react";
+import { X, Trash2, Plus, Minus, ArrowRight, ShieldCheck, CheckCircle, Truck, PackageCheck, Star, Sparkles, ShieldAlert, CreditCard } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { CartItem } from "../types";
+import { doc, setDoc } from "firebase/firestore";
+import { db, handleFirestoreError, OperationType } from "../lib/firebase";
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -10,6 +12,8 @@ interface CartDrawerProps {
   onUpdateQuantity: (productId: string, sizeName: string, delta: number) => void;
   onRemoveItem: (productId: string, sizeName: string) => void;
   onClearCart: () => void;
+  currentUser?: any;
+  initialStep?: "cart" | "shipping" | "payment" | "receipt";
 }
 
 export default function CartDrawer({
@@ -18,9 +22,20 @@ export default function CartDrawer({
   cartItems,
   onUpdateQuantity,
   onRemoveItem,
-  onClearCart
+  onClearCart,
+  currentUser,
+  initialStep = "cart"
 }: CartDrawerProps) {
   const [checkoutStep, setCheckoutStep] = useState<"cart" | "shipping" | "payment" | "receipt">("cart");
+
+  // Sync checkout step with initialStep prop on open/close
+  useEffect(() => {
+    if (isOpen) {
+      setCheckoutStep(initialStep);
+    } else {
+      setCheckoutStep("cart");
+    }
+  }, [isOpen, initialStep]);
   
   // Checkout Form States
   const [shipName, setShipName] = useState("");
@@ -31,6 +46,15 @@ export default function CartDrawer({
   
   // Receipt details
   const [generatedOrderNum, setGeneratedOrderNum] = useState("");
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+
+  // Auto pre-populate if user is signed in
+  useEffect(() => {
+    if (currentUser) {
+      setShipName(currentUser.displayName || "");
+      setShipEmail(currentUser.email || "");
+    }
+  }, [currentUser, isOpen]);
 
   const calculateSubtotal = () => {
     return cartItems.reduce((acc, item) => {
@@ -46,7 +70,7 @@ export default function CartDrawer({
   const shippingCharge = subtotal > 0 && !isFreeShipping ? 4.95 : 0.00;
   const total = subtotal + shippingCharge;
 
-  const handleNextStep = () => {
+  const handleNextStep = async () => {
     if (checkoutStep === "cart") {
       setCheckoutStep("shipping");
     } else if (checkoutStep === "shipping") {
@@ -56,10 +80,48 @@ export default function CartDrawer({
       }
       setCheckoutStep("payment");
     } else if (checkoutStep === "payment") {
-      // Generate secure unique order number
-      const randomId = "PV-" + Math.floor(100000 + Math.random() * 900000);
-      setGeneratedOrderNum(randomId);
+      setShowConfirmModal(true);
+    }
+  };
+
+  const handleFinalSubmitOrder = async () => {
+    setShowConfirmModal(false);
+    // Generate clean valid alphanumeric ID matching rules validation
+    const orderId = "ord_" + Math.floor(100000 + Math.random() * 900000);
+    const serializedItems = cartItems.map((item) => ({
+      productId: item.product.id,
+      productName: item.product.name,
+      sizeName: item.selectedSize.name,
+      count: item.selectedSize.count,
+      quantity: item.quantity,
+      price: item.product.basePrice * item.selectedSize.priceModifier
+    }));
+
+    try {
+      await setDoc(doc(db, "user_orders", orderId), {
+        id: orderId,
+        userId: currentUser?.uid || "",
+        shipName,
+        shipEmail,
+        shipAddress,
+        shipCity,
+        shipZip,
+        subtotal,
+        shippingCharge,
+        total,
+        createdAt: new Date().toISOString(),
+        items: serializedItems
+      });
+      
+      setGeneratedOrderNum(orderId.toUpperCase());
       setCheckoutStep("receipt");
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.CREATE, `user_orders/${orderId}`);
+      } catch (logErr) {
+        // Suppress bubble but keep security tracking
+      }
+      alert("Transaction failed validation. Please ensure all details conform to security policies.");
     }
   };
 
@@ -542,6 +604,125 @@ export default function CartDrawer({
 
             </motion.div>
           </div>
+
+          {/* ACCIDENT PREVENTION ORDER CONFIRMATION MODAL OVERLAY */}
+          <AnimatePresence>
+            {showConfirmModal && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                {/* Modal Backdrop */}
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => setShowConfirmModal(false)}
+                  className="absolute inset-0 bg-slate-950/80 backdrop-blur-xs"
+                />
+
+                {/* Modal Card Panel */}
+                <motion.div
+                  initial={{ scale: 0.95, opacity: 0, y: 15 }}
+                  animate={{ scale: 1, opacity: 1, y: 0 }}
+                  exit={{ scale: 0.95, opacity: 0, y: 15 }}
+                  transition={{ type: "spring", damping: 22, stiffness: 280 }}
+                  className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden z-10 flex flex-col max-h-[90vh]"
+                >
+                  {/* Glowing header banner */}
+                  <div className="bg-slate-950 text-white px-6 py-5 flex items-center gap-3 border-b border-slate-800">
+                    <span className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      <ShieldCheck className="w-5 h-5" />
+                    </span>
+                    <div>
+                      <h3 className="text-sm font-extrabold tracking-tight uppercase font-mono text-emerald-400">Order Verification</h3>
+                      <h4 className="text-base font-bold text-slate-100 mt-0.5">Please Confirm Order Details</h4>
+                    </div>
+                  </div>
+
+                  {/* Scrollable Recap body */}
+                  <div className="p-6 overflow-y-auto space-y-5 flex-1 max-h-[50vh]">
+                    {/* Security Notice */}
+                    <div className="p-3 bg-amber-50 border border-amber-100 rounded-xl text-[11px] text-amber-800 leading-relaxed flex gap-2">
+                      <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Double-check coordinates.</strong> Accidental purchases are prevented by validating shipment details below before authorization occurs.
+                      </span>
+                    </div>
+
+                    {/* Ship To Recipient info */}
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-slate-400 block">Deliver To</span>
+                      <div className="p-3.5 bg-slate-50 border border-slate-100 rounded-2xl space-y-1">
+                        <p className="text-xs font-extrabold text-slate-950">{shipName}</p>
+                        <p className="text-xs text-slate-600 font-medium leading-tight">{shipAddress}</p>
+                        <p className="text-xs text-slate-600 font-medium">{shipCity}, {shipZip}</p>
+                        <p className="text-[11px] text-slate-400 font-mono pt-1 border-t border-slate-200/50 mt-1.5">{shipEmail}</p>
+                      </div>
+                    </div>
+
+                    {/* Cart Items List */}
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-slate-400 block">Formulations Overview</span>
+                      <div className="divide-y divide-slate-100 border border-slate-100 rounded-2xl bg-slate-50/50 overflow-hidden">
+                        {cartItems.map((item) => (
+                          <div key={`${item.product.id}-${item.selectedSize.name}`} className="p-3 flex justify-between items-center text-xs">
+                            <div className="min-w-0 pr-2">
+                              <p className="font-extrabold text-slate-900 leading-tight truncate">{item.product.name}</p>
+                              <p className="text-[10px] text-slate-500 font-medium mt-0.5">Size: {item.selectedSize.name} ({item.selectedSize.count}s)</p>
+                            </div>
+                            <div className="text-right flex-shrink-0">
+                              <span className="text-[10px] font-mono text-slate-400 block leading-none">Qty: {item.quantity}</span>
+                              <span className="font-mono font-bold text-slate-900 block mt-0.5">
+                                ${(item.product.basePrice * item.selectedSize.priceModifier * item.quantity).toFixed(2)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Financial Summary */}
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-slate-400 block">Financial Summary</span>
+                      <div className="p-3.5 bg-slate-50/50 border border-slate-150 rounded-2xl space-y-1.5 text-xs font-sans">
+                        <div className="flex justify-between text-slate-500">
+                          <span>Clinical Formulations Subtotal:</span>
+                          <span className="font-mono font-bold text-slate-900">${subtotal.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-500">
+                          <span>Priority Ground Carrier:</span>
+                          <span className="font-mono font-bold text-slate-900">
+                            {shippingCharge === 0 ? "FREE" : `$${shippingCharge.toFixed(2)}`}
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center pt-2 border-t border-slate-200 font-extrabold text-sm text-slate-950">
+                          <span>Total Amount Due:</span>
+                          <span className="font-mono text-emerald-600 text-base">${total.toFixed(2)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Actions footer panel */}
+                  <div className="p-6 bg-slate-50 border-t border-slate-100 flex flex-col sm:flex-row gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmModal(false)}
+                      className="flex-1 bg-white hover:bg-slate-100 border border-slate-200 hover:border-slate-300 text-slate-700 py-3 rounded-xl font-bold text-xs transition-all text-center uppercase tracking-wider"
+                    >
+                      Go Back / Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFinalSubmitOrder}
+                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl font-extrabold text-xs transition-all flex items-center justify-center gap-1.5 shadow-md shadow-emerald-100 uppercase tracking-wider"
+                    >
+                      Confirm & Place Order
+                    </button>
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+
         </div>
       )}
     </AnimatePresence>
